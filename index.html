@@ -534,76 +534,98 @@ function beginRepeatRecognition(token){
     return;
   }
   if(token!==practiceToken||listenWorkflowFinished||repeatCorrect>=2||recognitionBusy)return;
+
+  // 인식기 한 개당 완료/처리 상태를 따로 관리해 중복 결과와 자동 재시작을 차단합니다.
+  let instanceFinished=false;
+  let handledResultCount=0;
   try{
-    recognition=new SR();
-    recognition.lang='en-US';
-    recognition.interimResults=false;
-    recognition.maxAlternatives=3;
+    const rec=new SR();
+    recognition=rec;
+    rec.lang='en-US';
+    rec.continuous=false;
+    rec.interimResults=false;
+    rec.maxAlternatives=5;
     recognitionBusy=true;
     $('recordingIndicator').classList.remove('hidden');
     $('recordingIndicator').innerHTML='<span class="mic-icon" aria-hidden="true">🎙️</span><span>마이크 켜짐 · 지금 말해 주세요!</span>';
     $('feedback').textContent=`따라 말하기 ${repeatCorrect+1}/2 — 단어를 말해 주세요.`;
-    recognition.onresult=e=>{
-      if(token!==practiceToken||listenWorkflowFinished||repeatCorrect>=2)return;
-      const said=e.results[0][0].transcript.trim();
-      const target=current().word.toLowerCase().replace(/[^a-z]/g,'');
-      const normalized=said.toLowerCase().replace(/[^a-z]/g,'');
-      const alternatives=[...e.results[0]].map(x=>x.transcript.toLowerCase().replace(/[^a-z]/g,''));
-      const correct=alternatives.includes(target)||normalized===target;
-      if(correct){
-        playEffect('success');
-        repeatCorrect++;
-        if(repeatCorrect>=2){
-          // 이 단어의 녹음은 여기서 완전히 마감합니다. onend의 자동 재시작도 차단합니다.
-          listenWorkflowFinished=true;
-          completedWords.add(current().word.toLowerCase());
-          updateProgressDisplay();
-          updateNextButton();
-          if(index===words.length-1){$('nextBtn').textContent='다음 단계 →';$('nextBtn').disabled=false;}
-          $('feedback').textContent=`“${said}” — 두 번 모두 성공했습니다! 학습 진행도 ${completedWords.size}/${words.length}.`;
-          $('recordingIndicator').classList.add('hidden');
-          // 두 번째 정답을 받은 즉시 녹음을 멈춰 추가 인식을 방지합니다.
-          try{recognition.stop();}catch(e){}
+
+    rec.onresult=e=>{
+      if(instanceFinished||token!==practiceToken||listenWorkflowFinished||repeatCorrect>=2)return;
+      // Android Chrome은 누적된 results 배열을 다시 전달할 수 있으므로
+      // 아직 처리하지 않은 최종 결과만 한 번씩 채점합니다.
+      const first=Math.max(e.resultIndex||0,handledResultCount);
+      for(let ri=first;ri<e.results.length;ri++){
+        const result=e.results[ri];
+        if(!result.isFinal)continue;
+        handledResultCount=ri+1;
+        const said=result[0].transcript.trim();
+        const target=current().word.toLowerCase().replace(/[^a-z]/g,'');
+        const alternatives=[...result].map(x=>x.transcript.toLowerCase().replace(/[^a-z]/g,''));
+        const correct=alternatives.includes(target);
+        if(correct){
+          playEffect('success');
+          repeatCorrect=Math.min(2,repeatCorrect+1);
+          if(repeatCorrect>=2){
+            // 완료 플래그를 먼저 세워 어떤 후속 이벤트도 재녹음을 시작하지 못하게 합니다.
+            instanceFinished=true;
+            listenWorkflowFinished=true;
+            recognitionBusy=false;
+            completedWords.add(current().word.toLowerCase());
+            updateProgressDisplay();
+            updateNextButton();
+            $('feedback').textContent=`“${said}” — 두 번 모두 성공했습니다! 다음 단어 버튼을 눌러 주세요.`;
+            $('feedback').className='feedback good';
+            $('recordingIndicator').classList.add('hidden');
+            $('playBtn').textContent='🔊 다시 듣기';
+            // stop()은 일부 Android 음성 엔진에서 녹음이 계속되는 경우가 있어 abort()로 강제 종료합니다.
+            try{rec.abort();}catch(e){try{rec.stop();}catch(_){}}
+            break;
+          }else{
+            $('feedback').textContent=`“${said}” — 좋아요! ${repeatCorrect}/2회 성공했습니다.`;
+            $('feedback').className='feedback good';
+          }
         }else{
-          $('feedback').textContent=`“${said}” — 좋아요! ${repeatCorrect}/2회 성공했습니다.`;
+          $('feedback').textContent=`“${said}”로 들렸어요. 목표 단어를 다시 따라 말해 주세요. (${repeatCorrect}/2)`;
+          $('feedback').className='feedback bad';
         }
-        $('feedback').className='feedback good';
-        updateNextButton();
-      }else{
-        $('feedback').textContent=`“${said}”로 들렸어요. 목표 단어를 다시 따라 말해 주세요. (${repeatCorrect}/2)`;
-        $('feedback').className='feedback bad';
       }
+      updateNextButton();
     };
-    recognition.onstart=()=>{
+    rec.onstart=()=>{
+      if(instanceFinished||token!==practiceToken)return;
       $('recordingIndicator').classList.remove('hidden');
       $('recordingIndicator').innerHTML='<span class="mic-icon" aria-hidden="true">🎙️</span><span>녹음 중 · 지금 말해 주세요!</span>';
     };
-    recognition.onerror=e=>{
+    rec.onerror=e=>{
       recognitionBusy=false;
+      if(instanceFinished||listenWorkflowFinished||token!==practiceToken)return;
       $('recordingIndicator').classList.add('hidden');
       if(e.error==='not-allowed'||e.error==='service-not-allowed'){
         showMicSettingsHelp('마이크 권한이 차단되었습니다. 브라우저 사이트 설정에서 마이크를 허용한 뒤 다시 시도해 주세요.');
-      }else{
+      }else if(e.error!=='aborted'){
         $('feedback').textContent='음성을 인식하지 못했어요. 마이크 가까이에서 다시 말해 주세요.';
         $('feedback').className='feedback bad';
       }
     };
-    recognition.onend=()=>{
+    rec.onend=()=>{
       recognitionBusy=false;
-      if(repeatCorrect>=2)$('recordingIndicator').classList.add('hidden');
-      if(token!==practiceToken)return;
+      if(instanceFinished||token!==practiceToken)return;
+      $('recordingIndicator').classList.add('hidden');
       if(repeatCorrect>=2||listenWorkflowFinished){
+        listenWorkflowFinished=true;
         $('feedback').textContent=index===words.length-1?'마지막 단어까지 완료했어요! 「다음 단계 →」를 눌러 스펠링 쓰기로 이동하세요.':'잘했어요! 두 번 모두 성공했습니다. 다음 단어 버튼을 눌러 주세요.';
         $('feedback').className='feedback good';
         updateNextButton();
-        $('recordingIndicator').classList.add('hidden');
         $('playBtn').textContent='🔊 다시 듣기';
-      }else if(!listenWorkflowFinished){
-        setTimeout(()=>{if(token===practiceToken&&!listenWorkflowFinished&&repeatCorrect<2)beginRepeatRecognition(token);},650);
+      }else{
+        // 한 번 성공했거나 인식 결과가 없으면 다음 발화를 받기 위해 새 인식기를 시작합니다.
+        setTimeout(()=>{
+          if(token===practiceToken&&!listenWorkflowFinished&&repeatCorrect<2&&!recognitionBusy)beginRepeatRecognition(token);
+        },650);
       }
     };
-    recognition.start();
-    // Some Android speech engines omit onstart; show the listening state immediately as fallback.
+    rec.start();
     $('recordingIndicator').classList.remove('hidden');
   }catch(err){
     recognitionBusy=false;
