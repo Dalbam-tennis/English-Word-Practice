@@ -466,6 +466,7 @@ function beginRepeatRecognition(token){
     recognition.maxAlternatives=3;
     recognitionBusy=true;
     $('recordingIndicator').classList.remove('hidden');
+    $('recordingIndicator').innerHTML='<span class="mic-icon" aria-hidden="true">🎙️</span><span>마이크 켜짐 · 지금 말해 주세요!</span>';
     $('feedback').textContent=`따라 말하기 ${repeatCorrect+1}/2 — 단어를 말해 주세요.`;
     recognition.onresult=e=>{
       const said=e.results[0][0].transcript.trim();
@@ -479,15 +480,20 @@ function beginRepeatRecognition(token){
           completedWords.add(current().word.toLowerCase());
           updateProgressDisplay();
           updateNextButton();
-          $('feedback').textContent=`“${said}” — 두 번 모두 성공했습니다! 학습 진행도 ${completed}/${words.length}.`;
+          $('feedback').textContent=`“${said}” — 두 번 모두 성공했습니다! 학습 진행도 ${completedWords.size}/${words.length}.`;
         }else{
           $('feedback').textContent=`“${said}” — 좋아요! ${repeatCorrect}/2회 성공했습니다.`;
         }
         $('feedback').className='feedback good';
+        updateNextButton();
       }else{
         $('feedback').textContent=`“${said}”로 들렸어요. 목표 단어를 다시 따라 말해 주세요. (${repeatCorrect}/2)`;
         $('feedback').className='feedback bad';
       }
+    };
+    recognition.onstart=()=>{
+      $('recordingIndicator').classList.remove('hidden');
+      $('recordingIndicator').innerHTML='<span class="mic-icon" aria-hidden="true">🎙️</span><span>녹음 중 · 지금 말해 주세요!</span>';
     };
     recognition.onerror=e=>{
       recognitionBusy=false;
@@ -514,6 +520,8 @@ function beginRepeatRecognition(token){
       }
     };
     recognition.start();
+    // Some Android speech engines omit onstart; show the listening state immediately as fallback.
+    $('recordingIndicator').classList.remove('hidden');
   }catch(err){
     recognitionBusy=false;
     $('feedback').textContent='마이크를 시작하지 못했어요. 마이크 권한과 HTTPS 접속 여부를 확인해 주세요.';
@@ -599,6 +607,8 @@ $('speakBtn').onclick=async ()=>{
     };
     recognition.onend=()=>{};
     recognition.start();
+    // Some Android speech engines omit onstart; show the listening state immediately as fallback.
+    $('recordingIndicator').classList.remove('hidden');
   }catch(err){
     showMicSettingsHelp('마이크를 시작하지 못했어요. 브라우저의 마이크 권한과 페이지 보안 연결(HTTPS)을 확인해 주세요.');
   }
@@ -613,7 +623,8 @@ $('nextBtn').onclick=()=>{
     $('recordingIndicator').classList.add('hidden');
     if(index<words.length-1){
       repeatCorrect=0;index++;render();
-      $('feedback').textContent='새 단어를 들으려면 “단어 듣고 따라 말하기”를 눌러 주세요.';
+      $('feedback').textContent='다음 단어를 재생하고 있습니다…';
+      setTimeout(()=>startListenRepeatWorkflow(),350);
     }else if(completedWords.size===words.length){
       mode='spell';index=0;repeatCorrect=0;
       document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode==='spell'));
