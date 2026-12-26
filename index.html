@@ -205,14 +205,16 @@ function updateProgressDisplay(){
 }
 function updateNextButton(){
   const last=words.length>0&&index===words.length-1;
-  const allDone=words.length>0&&completedWords.size===words.length;
+  const word=words[index];
+  const wordDone=!!word&&(repeatCorrect>=2||completedWords.has(word.word.toLowerCase()));
   if(mode==='listen'){
-    $('nextBtn').textContent=last&&repeatCorrect>=2?'다음 단계 →':'다음 단어 →';
-    // 마지막 단어는 완료된 Set의 크기와 무관하게 두 번 인식되면 단계 전환을 허용합니다.
-    $('nextBtn').disabled=!words.length||repeatCorrect<2;
+    $('nextBtn').textContent=last&&wordDone?'다음 단계 →':'다음 단어 →';
+    $('nextBtn').disabled=!words.length||!wordDone;
+    $('nextBtn').setAttribute('aria-disabled',String(!words.length||!wordDone));
   }else{
     $('nextBtn').textContent=last?'학습 완료':'다음 단어 →';
     $('nextBtn').disabled=!words.length;
+    $('nextBtn').setAttribute('aria-disabled',String(!words.length));
   }
 }
 function parseWords(){
@@ -584,7 +586,11 @@ function beginRepeatRecognition(token){
             // UI와 상태를 먼저 완료로 고정한 뒤 인식 세션을 종료합니다.
             listenWorkflowFinished=true;
             completedWords.add(current().word.toLowerCase());
+            recognitionBusy=false;
             updateProgressDisplay();
+            $('nextBtn').disabled=false;
+            $('nextBtn').removeAttribute('aria-disabled');
+            $('nextBtn').textContent=index===words.length-1?'다음 단계 →':'다음 단어 →';
             updateNextButton();
             $('feedback').textContent=index===words.length-1
               ? `“${said}” — 두 번 성공했습니다! 「다음 단계 →」를 눌러 주세요.`
@@ -611,8 +617,13 @@ function beginRepeatRecognition(token){
       rec.onend=()=>{
         recognitionBusy=false;
         if(token!==practiceToken)return;
-        if(repeatCorrect>=2||listenWorkflowFinished){
+        const activeWord=current();
+        const wordAlreadyDone=!!activeWord&&completedWords.has(activeWord.word.toLowerCase());
+        if(repeatCorrect>=2||listenWorkflowFinished||wordAlreadyDone){
+          listenWorkflowFinished=true;
           $('recordingIndicator').classList.add('hidden');
+          $('nextBtn').disabled=false;
+          updateNextButton();
           $('playBtn').disabled=false;
           $('playBtn').textContent='🔊 다시 듣기';
           updateNextButton();
@@ -754,7 +765,7 @@ $('prevBtn').onclick=()=>{
   if(index>0){practiceToken++;if(recognition){try{recognition.abort();}catch(e){}}repeatCorrect=0;index--;render();}
 };
 $('nextBtn').onclick=()=>{
-  if(mode==='listen'&&repeatCorrect>=2){
+  if(mode==='listen'&&(repeatCorrect>=2||(current()&&completedWords.has(current().word.toLowerCase())))){
     practiceToken++;
     if(recognition){try{recognition.abort();}catch(e){}}
     $('recordingIndicator').classList.add('hidden');
