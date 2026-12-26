@@ -183,6 +183,7 @@ let words=[],index=0,mode='listen',revealed=false,recognition=null;
 let listenRunId=0;
 let repeatCorrect=0, practiceToken=0, recognitionBusy=false;
 let completedWords=new Set();
+let speechPrimed=false;
 const meaningCache=new Map();
 function updateProgressDisplay(){
   const bar=$('progressBar');
@@ -312,6 +313,7 @@ $('loadBtn').onclick=async ()=>{
   words=parseWords();
   if(!words.length){alert('영어 스펠링을 한 개 이상 입력해 주세요.');return;}
   index=0;render();
+  $('wordInputPanel').classList.add('hidden');
   const btn=$('loadBtn');btn.disabled=true;btn.textContent='단어 적용 중…';
   $('feedback').textContent='입력한 단어를 연습 목록에 등록하고 있어요…';
   try{
@@ -335,43 +337,64 @@ $('loadBtn').onclick=async ()=>{
 function waitForVoices(){
   return new Promise(resolve=>{
     if(!('speechSynthesis' in window)){resolve([]);return;}
-    let voices=speechSynthesis.getVoices();
+    const synth=window.speechSynthesis;
+    let voices=synth.getVoices();
     if(voices.length){resolve(voices);return;}
     let settled=false;
-    const finish=()=>{if(settled)return;settled=true;speechSynthesis.removeEventListener?.('voiceschanged',onChanged);resolve(speechSynthesis.getVoices());};
+    const finish=()=>{if(settled)return;settled=true;synth.removeEventListener?.('voiceschanged',onChanged);resolve(synth.getVoices());};
     const onChanged=()=>finish();
-    speechSynthesis.addEventListener?.('voiceschanged',onChanged);
-    setTimeout(finish,1200);
+    synth.addEventListener?.('voiceschanged',onChanged);
+    setTimeout(finish,1800);
   });
+}
+async function primeSpeechEngine(voices=[]){
+  if(!('speechSynthesis' in window)||speechPrimed)return;
+  const synth=window.speechSynthesis;
+  // Chrome/Android speech service is sometimes not ready for the first utterance.
+  // A zero-volume utterance initializes the engine without playing an audible word.
+  try{
+    const warm=new SpeechSynthesisUtterance(' ');
+    warm.lang='en-US';warm.volume=0;warm.rate=1;
+    const voice=voices.find(v=>/^en[-_]US/i.test(v.lang))||voices.find(v=>/^en/i.test(v.lang));
+    if(voice)warm.voice=voice;
+    synth.resume();synth.speak(warm);
+    await new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;resolve();};warm.onend=finish;warm.onerror=finish;setTimeout(finish,350);});
+    speechPrimed=true;
+  }catch(e){speechPrimed=false;}
 }
 function speak(text,lang,rate=0.82){
   return new Promise(async resolve=>{
     if(!('speechSynthesis' in window)){
-      $('feedback').textContent='현재 브라우저에서 음성 재생을 지원하지 않습니다. 카카오톡에서 열었다면 ‘크롬에서 열어 음성 기능 사용하기’를 눌러 주세요.';
+      $('feedback').textContent='현재 브라우저에서 음성 재생을 지원하지 않습니다.';
       $('feedback').className='feedback bad';resolve(false);return;
     }
     if(!text){resolve(true);return;}
     try{
+      const synth=window.speechSynthesis;
       const voices=await waitForVoices();
-      speechSynthesis.cancel();
-      speechSynthesis.resume();
+      await primeSpeechEngine(voices);
+      // Let Chrome finish clearing the previous utterance before queuing the next one.
+      synth.cancel();
+      await new Promise(r=>setTimeout(r,180));
+      synth.resume();
       const utter=new SpeechSynthesisUtterance(text);
       utter.lang=lang;utter.rate=rate;utter.pitch=1;utter.volume=1;
-      const prefix=lang.toLowerCase().startsWith('en')?'en':'ko';
-      const voice=voices.find(v=>v.lang.toLowerCase().startsWith(prefix));
-      if(voice)utter.voice=voice;
-      let finished=false;
+      const exact=lang.toLowerCase().startsWith('en')
+        ? voices.find(v=>/^en[-_]US/i.test(v.lang))||voices.find(v=>/^en/i.test(v.lang))
+        : voices.find(v=>/^ko/i.test(v.lang));
+      if(exact)utter.voice=exact;
+      let finished=false,timer;
       const done=ok=>{if(finished)return;finished=true;clearTimeout(timer);resolve(ok);};
-      const timer=setTimeout(()=>{
-        $('feedback').textContent='음성이 재생되지 않았습니다. 휴대폰의 미디어 음량과 음성 서비스 설정을 확인한 뒤 다시 눌러 주세요.';
+      timer=setTimeout(()=>{
+        $('feedback').textContent='음성이 재생되지 않았습니다. 다시 듣기를 눌러 주세요.';
         $('feedback').className='feedback bad';done(false);
-      },12000);
+      },15000);
       utter.onstart=()=>{$('feedback').textContent='단어를 듣고 따라 말해 보세요.';};
       utter.onend=()=>done(true);
-      utter.onerror=()=>{ $('feedback').textContent='음성 재생에 실패했습니다. 휴대폰 미디어 음량과 브라우저 음성 서비스를 확인해 주세요.';$('feedback').className='feedback bad';done(false); };
-      speechSynthesis.speak(utter);
+      utter.onerror=()=>{ $('feedback').textContent='음성 재생에 실패했습니다. 다시 시도해 주세요.';$('feedback').className='feedback bad';done(false); };
+      synth.speak(utter);
     }catch(e){
-      $('feedback').textContent='음성 재생을 시작하지 못했습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.';
+      $('feedback').textContent='음성 재생을 시작하지 못했습니다. 다시 시도해 주세요.';
       $('feedback').className='feedback bad';resolve(false);
     }
   });
@@ -403,6 +426,7 @@ function setMode(next){
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
 function render(){
   const has=words.length>0,w=words[index];
+  practiceToken++; // invalidate delayed actions from the previous word
   $('position').textContent=has?`${index+1} / ${words.length}`:'단어를 먼저 입력해 주세요';
   if(has)repeatCorrect=completedWords.has(w.word.toLowerCase())?2:0;
   updateProgressDisplay();
@@ -415,6 +439,7 @@ function render(){
   $('meaning').textContent='';
   $('spelling').value='';
   $('spelling').disabled=false;
+  $('spelling').readOnly=false;
   $('checkBtn').disabled=false;
   revealed=false;
   if(!has){$('prompt').textContent='단어 목록을 입력해 주세요';$('modeTitle').textContent='연습을 시작해요';return;}
@@ -464,21 +489,30 @@ async function startListenRepeatWorkflow(){
 }
 let audioContext=null;
 function playEffect(kind='tick'){
+  // 밝고 짧은 종소리 느낌의 '띠링' 효과음
   try{
     const Ctx=window.AudioContext||window.webkitAudioContext;
     if(!Ctx)return;
     audioContext=audioContext||new Ctx();
     if(audioContext.state==='suspended')audioContext.resume();
     const now=audioContext.currentTime;
-    const notes=kind==='success'?[660,880]:[880];
+    const notes=kind==='success'?[1046.5,1568]:[1318.5,1760];
     notes.forEach((freq,i)=>{
-      const osc=audioContext.createOscillator(),gain=audioContext.createGain();
-      osc.type='sine';osc.frequency.value=freq;
-      gain.gain.setValueAtTime(0.0001,now+i*0.11);
-      gain.gain.exponentialRampToValueAtTime(0.16,now+i*0.11+0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001,now+i*0.11+0.16);
-      osc.connect(gain);gain.connect(audioContext.destination);
-      osc.start(now+i*0.11);osc.stop(now+i*0.11+0.18);
+      const start=now+i*(kind==='success'?0.105:0.075);
+      // 기본음과 약한 배음을 겹쳐 맑은 벨 소리를 만든다.
+      [1,2.01].forEach((multiple,h)=>{
+        const osc=audioContext.createOscillator();
+        const gain=audioContext.createGain();
+        osc.type='sine';
+        osc.frequency.setValueAtTime(freq*multiple,start);
+        osc.frequency.exponentialRampToValueAtTime(freq*multiple*0.985,start+0.22);
+        const peak=(h===0?0.105:0.026);
+        gain.gain.setValueAtTime(0.0001,start);
+        gain.gain.exponentialRampToValueAtTime(peak,start+0.009);
+        gain.gain.exponentialRampToValueAtTime(0.0001,start+0.27);
+        osc.connect(gain);gain.connect(audioContext.destination);
+        osc.start(start);osc.stop(start+0.29);
+      });
     });
   }catch(e){}
 }
@@ -578,14 +612,17 @@ $('checkBtn').onclick=()=>{
     completedWords.add(current().word.toLowerCase());
     updateProgressDisplay();
     if(index<words.length-1){
+      const answeredIndex=index;
       setTimeout(()=>{
+        if(index!==answeredIndex||mode!=='spell')return;
         index++;
         render();
+        $('spelling').disabled=false;
+        $('spelling').readOnly=false;
+        $('checkBtn').disabled=false;
         $('feedback').textContent='다음 단어를 입력해 보세요.';
         $('feedback').className='feedback';
-        $('spelling').disabled=false;
-        $('checkBtn').disabled=false;
-        $('spelling').focus();
+        requestAnimationFrame(()=>$('spelling').focus());
       },650);
     }else{
       $('nextBtn').textContent='학습 완료';
