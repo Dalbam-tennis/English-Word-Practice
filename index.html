@@ -201,8 +201,13 @@ function updateProgressDisplay(){
 function updateNextButton(){
   const last=words.length>0&&index===words.length-1;
   const allDone=words.length>0&&completedWords.size===words.length;
-  $('nextBtn').textContent=last&&allDone?'다음 단계 →':'다음 단어 →';
-  $('nextBtn').disabled=!words.length||(mode==='listen'&&(repeatCorrect<2||last&&!allDone));
+  if(mode==='listen'){
+    $('nextBtn').textContent=last&&allDone?'다음 단계 →':'다음 단어 →';
+    $('nextBtn').disabled=!words.length||repeatCorrect<2||last&&!allDone;
+  }else{
+    $('nextBtn').textContent=last?'학습 완료':'다음 단어 →';
+    $('nextBtn').disabled=!words.length;
+  }
 }
 function parseWords(){
   return [...document.querySelectorAll('.word-slot')].map(slot=>({
@@ -538,8 +543,28 @@ $('checkBtn').onclick=()=>{
   if(!words.length)return;
   const answer=$('spelling').value.trim().toLowerCase().replace(/\\s+/g,'');
   const correct=current().word.toLowerCase().replace(/\\s+/g,'');
-  if(answer===correct){$('feedback').textContent='정답이에요! 아주 잘했어요 👏';$('feedback').className='feedback good';}
-  else{$('feedback').textContent='아쉬워요. 다시 한 번 생각해 보세요.';$('feedback').className='feedback bad';}
+  if(answer===correct){
+    $('feedback').textContent='정답이에요! 아주 잘했어요 👏';
+    $('feedback').className='feedback good';
+    $('checkBtn').disabled=true;
+    $('spelling').disabled=true;
+    if(index<words.length-1){
+      setTimeout(()=>{
+        index++;
+        render();
+        $('feedback').textContent='다음 단어를 입력해 보세요.';
+        $('feedback').className='feedback';
+        $('spelling').focus();
+      },650);
+    }else{
+      $('nextBtn').textContent='학습 완료';
+      $('nextBtn').disabled=false;
+      $('feedback').textContent='모든 단어의 스펠링 쓰기를 완료했어요! 🎉';
+    }
+  }else{
+    $('feedback').textContent='아쉬워요. 다시 한 번 생각해 보세요.';
+    $('feedback').className='feedback bad';
+  }
 };
 $('spelling').addEventListener('keydown',e=>{if(e.key==='Enter')$('checkBtn').click();});
 function showMicSettingsHelp(message){
@@ -625,13 +650,24 @@ $('nextBtn').onclick=()=>{
       repeatCorrect=0;index++;render();
       $('feedback').textContent='다음 단어를 재생하고 있습니다…';
       setTimeout(()=>startListenRepeatWorkflow(),350);
-    }else if(completedWords.size===words.length){
-      mode='spell';index=0;repeatCorrect=0;
-      document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode==='spell'));
-      render();
-      $('feedback').textContent='모든 단어의 듣기와 따라 말하기를 완료했어요! 이제 스펠링 쓰기를 시작하세요.';
-      $('feedback').className='feedback good';
+    }else{
+      // Final listening word: proceed when every word is recorded as complete.
+      if(current())completedWords.add(current().word.toLowerCase());
+      updateProgressDisplay();
+      if(completedWords.size>=words.length){
+        mode='spell';index=0;repeatCorrect=0;
+        document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode==='spell'));
+        render();
+        $('feedback').textContent='모든 단어의 듣기와 따라 말하기를 완료했어요! 이제 스펠링 쓰기를 시작하세요.';
+        $('feedback').className='feedback good';
+      }else{
+        updateNextButton();
+      }
     }
+  }else if(mode==='spell'&&index===words.length-1){
+    $('feedback').textContent='모든 단어의 스펠링 쓰기를 완료했어요! 🎉';
+    $('feedback').className='feedback good';
+    $('nextBtn').disabled=true;
   }
 };
 
