@@ -116,7 +116,6 @@ button:disabled{opacity:.45;cursor:not-allowed}
   </div>
   <div class="row apply-row" style="margin-top:14px;justify-content:center">
     <button class="primary" id="loadBtn">단어 목록 적용하기</button>
-    <span class="stat hidden" id="count">0개 입력됨</span>
   </div>
 </section>
 
@@ -164,6 +163,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
         <button class="light" id="spellHintBtn">뜻 보기</button>
       </div>
       <input id="spelling" type="text" autocomplete="off" autocapitalize="none" placeholder="들은 단어의 스펠링을 입력하세요">
+      <div id="spellingGuide" aria-label="정답 글자 수 힌트" style="margin:9px 0 2px;font-size:22px;letter-spacing:5px;color:#8b96aa;font-weight:700;min-height:30px"></div>
       <div class="row" style="justify-content:center;margin-top:10px">
         <button class="primary" id="checkBtn">정답 확인</button>
         <button class="light" id="revealBtn">정답 보기</button>
@@ -220,7 +220,7 @@ function parseWords(){
 }
 function updateCount(){
   const list=parseWords();
-  $('count').textContent=list.length+'개 입력됨';
+  if($('count'))$('count').textContent=list.length+'개 입력됨';
 }
 async function lookupKoreanMeaning(word){
   const key=word.trim().toLowerCase();
@@ -352,32 +352,36 @@ function waitForVoices(){
 async function primeSpeechEngine(voices=[]){
   if(!('speechSynthesis' in window)||speechPrimed)return;
   const synth=window.speechSynthesis;
-  // Chrome/Android speech service is sometimes not ready for the first utterance.
-  // A zero-volume utterance initializes the engine without playing an audible word.
   try{
-    const warm=new SpeechSynthesisUtterance(' ');
+    const warm=new SpeechSynthesisUtterance('ready');
     warm.lang='en-US';warm.volume=0;warm.rate=1;
     const voice=voices.find(v=>/^en[-_]US/i.test(v.lang))||voices.find(v=>/^en/i.test(v.lang));
     if(voice)warm.voice=voice;
-    synth.resume();synth.speak(warm);
-    await new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;resolve();};warm.onend=finish;warm.onerror=finish;setTimeout(finish,350);});
+    await new Promise(resolve=>{
+      let done=false;const finish=()=>{if(done)return;done=true;resolve();};
+      warm.onend=finish;warm.onerror=finish;
+      synth.resume();synth.speak(warm);
+      setTimeout(finish,1200);
+    });
     speechPrimed=true;
+    await new Promise(r=>setTimeout(r,180));
   }catch(e){speechPrimed=false;}
 }
+let speechRequestId=0;
 function speak(text,lang,rate=0.82){
   return new Promise(async resolve=>{
-    if(!('speechSynthesis' in window)){
-      $('feedback').textContent='현재 브라우저에서 음성 재생을 지원하지 않습니다.';
-      $('feedback').className='feedback bad';resolve(false);return;
-    }
+    if(!('speechSynthesis' in window)){ $('feedback').textContent='현재 브라우저에서 음성 재생을 지원하지 않습니다.';$('feedback').className='feedback bad';resolve(false);return; }
     if(!text){resolve(true);return;}
+    const requestId=++speechRequestId;
     try{
       const synth=window.speechSynthesis;
       const voices=await waitForVoices();
       await primeSpeechEngine(voices);
-      // Let Chrome finish clearing the previous utterance before queuing the next one.
+      if(requestId!==speechRequestId){resolve(false);return;}
+      // Android Chrome can corrupt the next utterance if cancel and speak are too close.
       synth.cancel();
-      await new Promise(r=>setTimeout(r,180));
+      await new Promise(r=>setTimeout(r,350));
+      if(requestId!==speechRequestId){resolve(false);return;}
       synth.resume();
       const utter=new SpeechSynthesisUtterance(text);
       utter.lang=lang;utter.rate=rate;utter.pitch=1;utter.volume=1;
@@ -387,18 +391,12 @@ function speak(text,lang,rate=0.82){
       if(exact)utter.voice=exact;
       let finished=false,timer;
       const done=ok=>{if(finished)return;finished=true;clearTimeout(timer);resolve(ok);};
-      timer=setTimeout(()=>{
-        $('feedback').textContent='음성이 재생되지 않았습니다. 다시 듣기를 눌러 주세요.';
-        $('feedback').className='feedback bad';done(false);
-      },15000);
+      timer=setTimeout(()=>{ $('feedback').textContent='음성이 재생되지 않았습니다. 다시 듣기를 눌러 주세요.';$('feedback').className='feedback bad';done(false); },Math.max(9000,text.length*650));
       utter.onstart=()=>{$('feedback').textContent='단어를 듣고 따라 말해 보세요.';};
       utter.onend=()=>done(true);
       utter.onerror=()=>{ $('feedback').textContent='음성 재생에 실패했습니다. 다시 시도해 주세요.';$('feedback').className='feedback bad';done(false); };
       synth.speak(utter);
-    }catch(e){
-      $('feedback').textContent='음성 재생을 시작하지 못했습니다. 다시 시도해 주세요.';
-      $('feedback').className='feedback bad';resolve(false);
-    }
+    }catch(e){ $('feedback').textContent='음성 재생을 시작하지 못했습니다. 다시 시도해 주세요.';$('feedback').className='feedback bad';resolve(false); }
   });
 }
 async function speakWordThenMeaning(){
@@ -440,6 +438,7 @@ function render(){
   $('feedback').textContent='';$('feedback').className='feedback';
   $('meaning').textContent='';
   $('spelling').value='';
+  $('spellingGuide').textContent='';
   $('spelling').disabled=false;
   $('spelling').readOnly=false;
   $('checkBtn').disabled=false;
@@ -455,9 +454,14 @@ function render(){
   }else{
     $('prompt').textContent='들은 단어의 스펠링은 무엇일까요?';
     $('meaning').textContent='';
+    updateSpellingGuide(w.word);
     const autoToken=++practiceToken;
     setTimeout(()=>{if(autoToken===practiceToken&&mode==='spell'&&words[index]===w)speak(w.word,'en-US',0.78);},2000);
   }
+}
+function updateSpellingGuide(word){
+  const count=[...(word||'').replace(/\s+/g,'')].length;
+  $('spellingGuide').textContent=Array(count).fill('＿').join(' ');
 }
 function current(){return words[index];}
 async function startListenRepeatWorkflow(){
@@ -491,30 +495,23 @@ async function startListenRepeatWorkflow(){
 }
 let audioContext=null;
 function playEffect(kind='tick'){
-  // 밝고 짧은 종소리 느낌의 '띠링' 효과음
+  // 성공/따라 말하기는 맑은 상승형 '띠링', 오답은 낮은 하강형 소리로 구분
   try{
     const Ctx=window.AudioContext||window.webkitAudioContext;
     if(!Ctx)return;
     audioContext=audioContext||new Ctx();
     if(audioContext.state==='suspended')audioContext.resume();
     const now=audioContext.currentTime;
-    const notes=kind==='success'?[1046.5,1568]:[1318.5,1760];
+    const notes=kind==='error'?[440,330]:[1174.7,1568];
     notes.forEach((freq,i)=>{
-      const start=now+i*(kind==='success'?0.105:0.075);
-      // 기본음과 약한 배음을 겹쳐 맑은 벨 소리를 만든다.
-      [1,2.01].forEach((multiple,h)=>{
-        const osc=audioContext.createOscillator();
-        const gain=audioContext.createGain();
-        osc.type='sine';
-        osc.frequency.setValueAtTime(freq*multiple,start);
-        osc.frequency.exponentialRampToValueAtTime(freq*multiple*0.985,start+0.22);
-        const peak=(h===0?0.105:0.026);
-        gain.gain.setValueAtTime(0.0001,start);
-        gain.gain.exponentialRampToValueAtTime(peak,start+0.009);
-        gain.gain.exponentialRampToValueAtTime(0.0001,start+0.27);
-        osc.connect(gain);gain.connect(audioContext.destination);
-        osc.start(start);osc.stop(start+0.29);
-      });
+      const start=now+i*(kind==='error'?0.13:0.085);
+      const osc=audioContext.createOscillator(),gain=audioContext.createGain();
+      osc.type='sine';osc.frequency.setValueAtTime(freq,start);
+      osc.frequency.exponentialRampToValueAtTime(freq*(kind==='error'?0.94:0.985),start+0.24);
+      gain.gain.setValueAtTime(0.0001,start);
+      gain.gain.exponentialRampToValueAtTime(kind==='error'?0.075:0.11,start+0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001,start+0.30);
+      osc.connect(gain);gain.connect(audioContext.destination);osc.start(start);osc.stop(start+0.32);
     });
   }catch(e){}
 }
@@ -632,6 +629,7 @@ $('checkBtn').onclick=()=>{
       $('feedback').textContent='모든 단어의 스펠링 쓰기를 완료했어요! 🎉';
     }
   }else{
+    playEffect('error');
     $('feedback').textContent='아쉬워요. 다시 한 번 생각해 보세요.';
     $('feedback').className='feedback bad';
   }
