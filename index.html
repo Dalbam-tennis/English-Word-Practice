@@ -27,6 +27,10 @@ input:focus,textarea:focus{outline:3px solid #3157d51c;border-color:var(--blue)}
 .hint{font-size:13px;color:var(--muted);line-height:1.5;margin:8px 0 0}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 button{border:0;border-radius:12px;padding:12px 16px;font:inherit;font-weight:700;cursor:pointer;background:#edf1ff;color:var(--blue)}
+#playBtn{white-space:nowrap;min-width:max-content;flex:0 0 auto}
+#listenControls{justify-content:center;flex-wrap:nowrap;gap:10px}
+#listenControls button{white-space:nowrap}
+@media(max-width:420px){#listenControls{flex-wrap:wrap}#playBtn{flex:1 1 100%;}#showBtn{flex:1 1 auto}}
 button.primary{background:var(--blue);color:white}
 button.dark{background:var(--navy);color:white}
 button.light{background:#f0f2f7;color:#39445a}
@@ -114,7 +118,11 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <button class="active" data-mode="listen">듣기 · 따라 말하기</button>
     <button data-mode="spell">스펠링 쓰기</button>
   </div>
-  <div class="progress"><div id="progressBar"></div></div>
+  <div class="row" style="justify-content:space-between;align-items:center;margin:4px 0 7px">
+    <strong style="font-size:14px;color:#39445a">학습 진행도</strong>
+    <span class="small" id="completionCount">0 / 0개 완료</span>
+  </div>
+  <div class="progress" aria-label="학습 완료 진행도"><div id="progressBar"></div></div>
   <div class="practice">
     <div class="eyebrow" id="modeTitle">듣기 연습</div>
     <div class="big" id="prompt">단어 목록을 입력해 주세요</div>
@@ -164,6 +172,7 @@ const $=id=>document.getElementById(id);
 let words=[],index=0,mode='listen',revealed=false,recognition=null;
 let listenRunId=0;
 let repeatCorrect=0, practiceToken=0, recognitionBusy=false;
+let completedWords=new Set();
 const meaningCache=new Map();
 function parseWords(){
   return [...document.querySelectorAll('.word-slot')].map(slot=>({
@@ -281,6 +290,8 @@ $('loadBtn').onclick=async ()=>{
       }
     }
     words=parseWords();
+    completedWords=new Set();
+    repeatCorrect=0;
     render();
     $('feedback').textContent='단어 준비가 끝났어요!';
   }finally{btn.disabled=false;btn.textContent='단어 목록 적용하기';updateCount();}
@@ -357,7 +368,10 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>setMode(b.dat
 function render(){
   const has=words.length>0,w=words[index];
   $('position').textContent=has?`${index+1} / ${words.length}`:'단어를 먼저 입력해 주세요';
-  $('progressBar').style.width=has?`${((index+1)/words.length)*100}%`:'0%';
+  const completed=completedWords.size;
+  $('completionCount').textContent=has?`${completed} / ${words.length}개 완료`:'0 / 0개 완료';
+  $('progressBar').style.width=has?`${(completed/words.length)*100}%`:'0%';
+  if(has)repeatCorrect=completedWords.has(w.word.toLowerCase())?2:0;
   $('prevBtn').disabled=!has||index===0;$('nextBtn').disabled=!has||index===words.length-1||(mode==='listen'&&repeatCorrect<2);
   $('listenControls').classList.toggle('hidden',mode!=='listen');
   $('speakControls').classList.add('hidden');
@@ -431,7 +445,16 @@ function beginRepeatRecognition(token){
       const correct=alternatives.includes(target)||normalized===target;
       if(correct){
         repeatCorrect++;
-        $('feedback').textContent=`“${said}” — 좋아요! ${repeatCorrect}/2회 성공했습니다.`;
+        if(repeatCorrect>=2){
+          completedWords.add(current().word.toLowerCase());
+          const completed=completedWords.size;
+          $('completionCount').textContent=`${completed} / ${words.length}개 완료`;
+          $('progressBar').style.width=`${(completed/words.length)*100}%`;
+          $('nextBtn').disabled=index===words.length-1;
+          $('feedback').textContent=`“${said}” — 두 번 모두 성공했습니다! 학습 진행도 ${completed}/${words.length}.`;
+        }else{
+          $('feedback').textContent=`“${said}” — 좋아요! ${repeatCorrect}/2회 성공했습니다.`;
+        }
         $('feedback').className='feedback good';
       }else{
         $('feedback').textContent=`“${said}”로 들렸어요. 목표 단어를 다시 따라 말해 주세요. (${repeatCorrect}/2)`;
