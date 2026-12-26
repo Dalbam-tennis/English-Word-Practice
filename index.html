@@ -104,8 +104,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <span class="small" id="position">단어를 먼저 입력해 주세요</span>
   </div>
   <div class="tabs">
-    <button class="active" data-mode="listen">듣기</button>
-    <button data-mode="speak">말하기</button>
+    <button class="active" data-mode="listen">듣기 · 따라 말하기</button>
     <button data-mode="spell">스펠링 쓰기</button>
   </div>
   <div class="progress"><div id="progressBar"></div></div>
@@ -114,7 +113,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <div class="big" id="prompt">단어 목록을 입력해 주세요</div>
     <div class="meaning" id="meaning"></div>
     <div class="row" id="listenControls">
-      <button class="primary" id="playBtn">🔊 단어 듣기</button>
+      <button class="primary" id="playBtn">🔊 단어 듣고 따라 말하기</button>
       <button class="light" id="showBtn">단어 확인</button>
     </div>
     <div class="row hidden" id="speakControls">
@@ -157,6 +156,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 const $=id=>document.getElementById(id);
 let words=[],index=0,mode='listen',revealed=false,recognition=null;
 let listenRunId=0;
+let repeatCorrect=0, practiceToken=0, recognitionBusy=false;
 const meaningCache=new Map();
 function parseWords(){
   return [...document.querySelectorAll('.word-slot')].map(slot=>({
@@ -278,13 +278,48 @@ $('loadBtn').onclick=async ()=>{
     $('feedback').textContent='단어 준비가 끝났어요!';
   }finally{btn.disabled=false;btn.textContent='단어 목록 적용하기';updateCount();}
 };
-function speak(text,lang,rate=0.82){
+function waitForVoices(){
   return new Promise(resolve=>{
-    if(!('speechSynthesis' in window)){ $('feedback').textContent='이 브라우저는 음성 읽기를 지원하지 않아요.';resolve();return;}
-    const utter=new SpeechSynthesisUtterance(text);
-    utter.lang=lang;utter.rate=rate;utter.pitch=1;
-    utter.onend=resolve;utter.onerror=resolve;
-    speechSynthesis.speak(utter);
+    if(!('speechSynthesis' in window)){resolve([]);return;}
+    let voices=speechSynthesis.getVoices();
+    if(voices.length){resolve(voices);return;}
+    let settled=false;
+    const finish=()=>{if(settled)return;settled=true;speechSynthesis.removeEventListener?.('voiceschanged',onChanged);resolve(speechSynthesis.getVoices());};
+    const onChanged=()=>finish();
+    speechSynthesis.addEventListener?.('voiceschanged',onChanged);
+    setTimeout(finish,1200);
+  });
+}
+function speak(text,lang,rate=0.82){
+  return new Promise(async resolve=>{
+    if(!('speechSynthesis' in window)){
+      $('feedback').textContent='이 브라우저는 음성 재생을 지원하지 않습니다. 크롬 또는 웨일 최신 버전을 사용해 주세요.';
+      $('feedback').className='feedback bad';resolve(false);return;
+    }
+    if(!text){resolve(true);return;}
+    try{
+      const voices=await waitForVoices();
+      speechSynthesis.cancel();
+      speechSynthesis.resume();
+      const utter=new SpeechSynthesisUtterance(text);
+      utter.lang=lang;utter.rate=rate;utter.pitch=1;utter.volume=1;
+      const prefix=lang.toLowerCase().startsWith('en')?'en':'ko';
+      const voice=voices.find(v=>v.lang.toLowerCase().startsWith(prefix));
+      if(voice)utter.voice=voice;
+      let finished=false;
+      const done=ok=>{if(finished)return;finished=true;clearTimeout(timer);resolve(ok);};
+      const timer=setTimeout(()=>{
+        $('feedback').textContent='음성이 재생되지 않았습니다. 휴대폰의 미디어 음량과 음성 서비스 설정을 확인한 뒤 다시 눌러 주세요.';
+        $('feedback').className='feedback bad';done(false);
+      },12000);
+      utter.onstart=()=>{$('feedback').textContent='단어를 듣고 따라 말해 보세요.';};
+      utter.onend=()=>done(true);
+      utter.onerror=()=>{ $('feedback').textContent='음성 재생에 실패했습니다. 휴대폰 미디어 음량과 브라우저 음성 서비스를 확인해 주세요.';$('feedback').className='feedback bad';done(false); };
+      speechSynthesis.speak(utter);
+    }catch(e){
+      $('feedback').textContent='음성 재생을 시작하지 못했습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.';
+      $('feedback').className='feedback bad';resolve(false);
+    }
   });
 }
 async function speakWordThenMeaning(){
@@ -316,18 +351,18 @@ function render(){
   const has=words.length>0,w=words[index];
   $('position').textContent=has?`${index+1} / ${words.length}`:'단어를 먼저 입력해 주세요';
   $('progressBar').style.width=has?`${((index+1)/words.length)*100}%`:'0%';
-  $('prevBtn').disabled=!has||index===0;$('nextBtn').disabled=!has||index===words.length-1;
+  $('prevBtn').disabled=!has||index===0;$('nextBtn').disabled=!has||index===words.length-1||(mode==='listen'&&repeatCorrect<2);
   $('listenControls').classList.toggle('hidden',mode!=='listen');
-  $('speakControls').classList.toggle('hidden',mode!=='speak');
+  $('speakControls').classList.add('hidden');
   $('spellControls').classList.toggle('hidden',mode!=='spell');
   $('feedback').textContent='';$('feedback').className='feedback';
   $('meaning').textContent='';
   $('spelling').value='';
   revealed=false;
   if(!has){$('prompt').textContent='단어 목록을 입력해 주세요';$('modeTitle').textContent='연습을 시작해요';return;}
-  $('modeTitle').textContent=mode==='listen'?'듣기 연습':mode==='speak'?'말하기 연습':'스펠링 쓰기';
+  $('modeTitle').textContent=mode==='listen'?'듣고 2번 따라 말하기':mode==='speak'?'말하기 연습':'스펠링 쓰기';
   if(mode==='listen'){
-    $('prompt').textContent='소리를 듣고 단어를 떠올려 보세요';
+    $('prompt').textContent='단어를 듣고 영어로 2번 따라 말해 보세요';
     $('meaning').textContent=w.meaning?'뜻: '+w.meaning:'';
   }else if(mode==='speak'){
     $('prompt').textContent='이 단어를 영어로 말해 보세요';
@@ -338,41 +373,94 @@ function render(){
   }
 }
 function current(){return words[index];}
-async function playAllWordsThenSwitchToSpeaking(){
+async function startListenRepeatWorkflow(){
   if(!words.length)return;
-  const runId=++listenRunId;
-  if('speechSynthesis' in window) speechSynthesis.cancel();
-  mode='listen';
-  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode==='listen'));
+  const token=++practiceToken;
+  listenRunId++;
+  repeatCorrect=0;
+  recognitionBusy=false;
+  $('nextBtn').disabled=true;
+  $('playBtn').disabled=true;
+  $('playBtn').textContent='발음 준비 중…';
+  $('feedback').className='feedback';
+  $('feedback').textContent='마이크 권한을 확인하고 있습니다…';
 
-  for(let i=0;i<words.length;i++){
-    if(runId!==listenRunId)return;
-    index=i;
-    render();
-    $('feedback').textContent=`전체 듣기 ${i+1} / ${words.length}`;
-    const item=words[i];
-    await speak(item.word,'en-US',0.78);
-    if(runId!==listenRunId)return;
-    await new Promise(resolve=>setTimeout(resolve,650));
-    if(item.meaning){
-      await speak(item.meaning,'ko-KR',0.9);
-      if(runId!==listenRunId)return;
-    }
-    if(i<words.length-1){
-      await new Promise(resolve=>setTimeout(resolve,650));
-    }
+  // Request microphone access before beginning, so the user can repeat immediately.
+  const permitted=await ensureMicrophonePermission();
+  if(token!==practiceToken)return;
+  if(!permitted){
+    $('playBtn').disabled=false;
+    $('playBtn').textContent='🔊 단어 듣고 따라 말하기';
+    return;
   }
 
-  if(runId!==listenRunId)return;
-  index=0;
-  mode='speak';
-  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode==='speak'));
-  render();
-  $('feedback').textContent='전체 단어 듣기가 끝났어요! 이제 첫 번째 단어부터 영어로 말해 보세요.';
-  $('feedback').className='feedback good';
+  const ok=await speak(current().word,'en-US',0.78);
+  if(token!==practiceToken)return;
+  $('playBtn').disabled=false;
+  $('playBtn').textContent='🔊 다시 듣기';
+  if(!ok)return;
+  $('feedback').textContent='이제 마이크에 대고 단어를 따라 말해 주세요. 정확하게 2번 말하면 다음 단어로 넘어갈 수 있어요.';
+  beginRepeatRecognition(token);
 }
-$('playBtn').onclick=()=>{playAllWordsThenSwitchToSpeaking();};
-$('hearAgainBtn').onclick=()=>{speakWordThenMeaning();};
+function beginRepeatRecognition(token){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){
+    showMicSettingsHelp('이 브라우저는 음성 인식을 지원하지 않습니다. 안드로이드 크롬 또는 웨일 최신 버전에서 HTTPS 주소로 접속해 주세요.');
+    return;
+  }
+  if(token!==practiceToken||repeatCorrect>=2||recognitionBusy)return;
+  try{
+    recognition=new SR();
+    recognition.lang='en-US';
+    recognition.interimResults=false;
+    recognition.maxAlternatives=3;
+    recognitionBusy=true;
+    $('feedback').textContent=`따라 말하기 ${repeatCorrect+1}/2 — 단어를 말해 주세요.`;
+    recognition.onresult=e=>{
+      const said=e.results[0][0].transcript.trim();
+      const target=current().word.toLowerCase().replace(/[^a-z]/g,'');
+      const normalized=said.toLowerCase().replace(/[^a-z]/g,'');
+      const alternatives=[...e.results[0]].map(x=>x.transcript.toLowerCase().replace(/[^a-z]/g,''));
+      const correct=alternatives.includes(target)||normalized===target;
+      if(correct){
+        repeatCorrect++;
+        $('feedback').textContent=`“${said}” — 좋아요! ${repeatCorrect}/2회 성공했습니다.`;
+        $('feedback').className='feedback good';
+      }else{
+        $('feedback').textContent=`“${said}”로 들렸어요. 목표 단어를 다시 따라 말해 주세요. (${repeatCorrect}/2)`;
+        $('feedback').className='feedback bad';
+      }
+    };
+    recognition.onerror=e=>{
+      recognitionBusy=false;
+      if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+        showMicSettingsHelp('마이크 권한이 차단되었습니다. 브라우저 사이트 설정에서 마이크를 허용한 뒤 다시 시도해 주세요.');
+      }else{
+        $('feedback').textContent='음성을 인식하지 못했어요. 마이크 가까이에서 다시 말해 주세요.';
+        $('feedback').className='feedback bad';
+      }
+    };
+    recognition.onend=()=>{
+      recognitionBusy=false;
+      if(token!==practiceToken)return;
+      if(repeatCorrect>=2){
+        $('feedback').textContent='잘했어요! 두 번 모두 성공했습니다. 이제 다음 단어 버튼을 누르세요.';
+        $('feedback').className='feedback good';
+        $('nextBtn').disabled=index===words.length-1;
+        $('playBtn').textContent='🔊 다시 듣기';
+      }else{
+        setTimeout(()=>beginRepeatRecognition(token),500);
+      }
+    };
+    recognition.start();
+  }catch(err){
+    recognitionBusy=false;
+    $('feedback').textContent='마이크를 시작하지 못했어요. 마이크 권한과 HTTPS 접속 여부를 확인해 주세요.';
+    $('feedback').className='feedback bad';
+  }
+}
+$('playBtn').onclick=()=>{startListenRepeatWorkflow();};
+$('hearAgainBtn').onclick=()=>{if(words.length)speak(current().word,'en-US',0.78);};
 $('showBtn').onclick=()=>{if(!words.length)return;$('prompt').textContent=current().word;$('feedback').textContent='소리와 철자를 함께 확인해 보세요.';};
 $('dictationBtn').onclick=()=>{if(words.length)speak(current().word,'en-US',0.78);};
 $('spellHintBtn').onclick=()=>{if(words.length)$('meaning').textContent=current().meaning?'뜻: '+current().meaning:'등록된 뜻이 없어요.';};
@@ -454,8 +542,16 @@ $('speakBtn').onclick=async ()=>{
     showMicSettingsHelp('마이크를 시작하지 못했어요. 브라우저의 마이크 권한과 페이지 보안 연결(HTTPS)을 확인해 주세요.');
   }
 };
-$('prevBtn').onclick=()=>{if(index>0){index--;render();}};
-$('nextBtn').onclick=()=>{if(index<words.length-1){index++;render();}};
+$('prevBtn').onclick=()=>{
+  if(index>0){practiceToken++;if(recognition){try{recognition.abort();}catch(e){}}repeatCorrect=0;index--;render();}
+};
+$('nextBtn').onclick=()=>{
+  if(index<words.length-1&&repeatCorrect>=2){
+    practiceToken++;if(recognition){try{recognition.abort();}catch(e){}}
+    repeatCorrect=0;index++;render();
+    $('feedback').textContent='새 단어를 들으려면 “단어 듣고 따라 말하기”를 눌러 주세요.';
+  }
+};
 render();
 </script>
 </body>
