@@ -30,7 +30,7 @@ button{border:0;border-radius:10px;padding:11px 16px;font-weight:700;font-size:1
 <script>
 const $=id=>document.getElementById(id);
 let words=[],idx=0,mode='listen',heard=0,recognition=null,recognitionBusy=false,runId=0,spellTimer=null;
-let micPermissionReady=false, micPermissionPromise=null, activeAudio=null, speechToken=0;
+let micPermissionReady=false, micPermissionPromise=null, micStream=null, activeAudio=null, speechToken=0;
 const grid=$('entryGrid');
 for(let i=0;i<20;i++){
  const row=document.createElement('div'); row.className='entry';
@@ -76,60 +76,49 @@ function setupAutoTranslation(){
  });
 }
 
-/* 음성 재생: 브라우저 TTS를 먼저 시도하고, 지원되지 않거나 시작하지 않으면 온라인 TTS 오디오로 대체 */
-function remoteSpeak(text,token){
- return new Promise(resolve=>{
-  try{
-   const url='https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q='+encodeURIComponent(text);
-   const audio=new Audio(url);activeAudio=audio;audio.playbackRate=.9;
-   let settled=false;const done=v=>{if(settled)return;settled=true;clearTimeout(timer);if(activeAudio===audio)activeAudio=null;resolve(v);};
-   audio.onended=()=>done(true);audio.onerror=()=>done(false);
-   const timer=setTimeout(()=>{audio.pause();done(false);},12000);
-   audio.play().then(()=>{if(token!==speechToken)return;}).catch(()=>done(false));
-  }catch(e){resolve(false);}
- });
-}
-async function speak(text){
- const token=++speechToken;
- if(activeAudio){try{activeAudio.pause();activeAudio.src='';}catch(e){}activeAudio=null;}
+/* 음성 재생: 버튼 클릭 직후 동기적으로 Chrome TTS를 호출해 모바일의 사용자 동작 제한을 피함 */
+function speak(text){
  const synth=window.speechSynthesis;
- if(synth&&'SpeechSynthesisUtterance'in window){
-  try{
-   synth.cancel();
-   const voice=await new Promise(resolve=>{
-    let list=synth.getVoices();if(list.length){resolve(list.find(v=>/^en-US/i.test(v.lang))||list.find(v=>/^en/i.test(v.lang))||null);return;}
-    let finished=false;const finish=()=>{if(finished)return;finished=true;const vs=synth.getVoices();resolve(vs.find(v=>/^en-US/i.test(v.lang))||vs.find(v=>/^en/i.test(v.lang))||null);};
-    synth.addEventListener?.('voiceschanged',finish,{once:true});setTimeout(finish,900);
-   });
-   if(token!==speechToken)return false;
-   const ok=await new Promise(resolve=>{
-    const u=new SpeechSynthesisUtterance(String(text));u.lang='en-US';u.rate=.82;if(voice)u.voice=voice;
-    let done=false;const finish=v=>{if(done)return;done=true;clearTimeout(timer);resolve(v);};
-    u.onend=()=>finish(true);u.onerror=()=>finish(false);
-    const timer=setTimeout(()=>finish(false),2600);
-    try{synth.speak(u);}catch(e){finish(false);}
-   });
-   if(ok)return true;
-  }catch(e){}
+ if(!synth||!('SpeechSynthesisUtterance'in window)){
+  $('status').textContent='이 브라우저에서 음성 재생을 지원하지 않습니다. Android Chrome 최신 버전으로 열어 주세요.';
+  return false;
  }
- if(token!==speechToken)return false;
- const ok=await remoteSpeak(text,token);
- if(!ok&&token===speechToken)$('status').textContent='발음을 재생하지 못했습니다. 인터넷 연결 또는 휴대폰 음성 서비스를 확인해 주세요.';
- return ok;
+ try{
+  speechToken++;
+  if(activeAudio){try{activeAudio.pause();activeAudio.src='';}catch(e){}activeAudio=null;}
+  synth.cancel();
+  const utterance=new SpeechSynthesisUtterance(String(text));
+  utterance.lang='en-US';
+  utterance.rate=.86;
+  utterance.pitch=1;
+  let finished=false;
+  const finish=(ok)=>{if(finished)return;finished=true;clearTimeout(watchdog);if(!ok)$('status').textContent='발음을 재생하지 못했습니다. 휴대폰의 미디어 음량과 Chrome 음성 서비스 설정을 확인해 주세요.';};
+  utterance.onend=()=>finish(true);
+  utterance.onerror=()=>finish(false);
+  const watchdog=setTimeout(()=>finish(false),15000);
+  // 중요: await/setTimeout 없이 사용자 클릭 이벤트 안에서 바로 실행
+  synth.speak(utterance);
+  return true;
+ }catch(e){
+  $('status').textContent='발음 재생을 시작하지 못했습니다. Chrome을 최신 버전으로 업데이트해 주세요.';
+  return false;
+ }
 }
 
-/* 마이크 권한은 첫 사용 때 한 번만 확인하고, 이후 녹음에서는 다시 권한 요청을 하지 않음 */
+/* 최초 1회 권한을 요청하고 스트림을 유지해 같은 페이지 안에서 재요청하지 않음.
+   사이트 권한 자체는 Chrome이 저장하며, 사용자가 차단/초기화하면 Chrome 설정에서 다시 허용해야 함. */
 async function ensureMicPermission(){
- if(micPermissionReady)return true;
+ if(micStream&&micStream.getAudioTracks().some(t=>t.readyState==='live'))return true;
  if(micPermissionPromise)return micPermissionPromise;
  micPermissionPromise=(async()=>{
-  if(!navigator.mediaDevices?.getUserMedia){$('status').textContent='마이크 권한을 확인할 수 없습니다. Chrome에서 사이트 마이크 권한을 허용해 주세요.';return false;}
+  if(!navigator.mediaDevices?.getUserMedia){$('status').textContent='마이크를 사용할 수 없습니다. HTTPS 주소와 Chrome 마이크 권한을 확인해 주세요.';return false;}
   try{
-   const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-   stream.getTracks().forEach(t=>t.stop());
-   micPermissionReady=true;return true;
+   micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+   micPermissionReady=true;
+   // 스트림을 즉시 stop하지 않음: 같은 페이지에서 권한이 다시 요청되는 일을 줄임.
+   return true;
   }catch(e){
-   $('status').textContent=e.name==='NotAllowedError'?'사이트 설정에서 마이크 권한을 허용해 주세요.':'마이크를 사용할 수 없습니다. 브라우저의 마이크 설정을 확인해 주세요.';
+   $('status').textContent=e.name==='NotAllowedError'?'마이크 권한이 차단되었습니다. Chrome 사이트 설정에서 마이크를 허용한 뒤 새로고침해 주세요.':'마이크를 열 수 없습니다. 다른 앱이 마이크를 사용 중인지 확인해 주세요.';
    return false;
   }finally{micPermissionPromise=null;}
  })();
@@ -198,7 +187,7 @@ function update(){
 }
 function dots(){$('dot1').classList.toggle('done',heard>=1);$('dot2').classList.toggle('done',heard>=2);}
 function startListen(){
- stopRecognition();speechToken++;window.speechSynthesis?.cancel();if(activeAudio){activeAudio.pause();activeAudio=null;}
+ stopRecognition();speechToken++;if(activeAudio){activeAudio.pause();activeAudio=null;}
  heard=0;update();$('record').disabled=false;$('record').textContent='말하기 시작';
  setTimeout(()=>{if(mode==='listen')speak(current().en);},550);
 }
@@ -230,7 +219,7 @@ $('apply').onclick=()=>{
  idx=0;mode='listen';$('setup').style.display='none';$('practice').style.display='block';startListen();
 };
 $('clear').onclick=()=>grid.querySelectorAll('.entry').forEach(r=>{r.querySelectorAll('input').forEach(x=>{x.value='';delete x.dataset.manual;});r.querySelector('.translationNote').textContent='';});
-$('back').onclick=()=>{stopRecognition();speechToken++;window.speechSynthesis?.cancel();if(activeAudio){activeAudio.pause();activeAudio=null;}$('practice').style.display='none';$('setup').style.display='block';};
+$('back').onclick=()=>{stopRecognition();speechToken++;if(activeAudio){activeAudio.pause();activeAudio=null;}$('practice').style.display='none';$('setup').style.display='block';};
 $('hear').onclick=()=>speak(current().en);
 $('record').onclick=beginTwoRecordings;
 $('spellHear').onclick=()=>speak(current().en);
