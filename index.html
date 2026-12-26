@@ -185,6 +185,7 @@ const $=id=>document.getElementById(id);
 let words=[],index=0,mode='listen',revealed=false,recognition=null;
 let listenRunId=0;
 let repeatCorrect=0, practiceToken=0, recognitionBusy=false;
+let listenWorkflowFinished=false;
 let completedWords=new Set();
 let speechPrimed=false;
 const meaningCache=new Map();
@@ -206,8 +207,9 @@ function updateNextButton(){
   const last=words.length>0&&index===words.length-1;
   const allDone=words.length>0&&completedWords.size===words.length;
   if(mode==='listen'){
-    $('nextBtn').textContent=last&&allDone?'다음 단계 →':'다음 단어 →';
-    $('nextBtn').disabled=!words.length||repeatCorrect<2||last&&!allDone;
+    $('nextBtn').textContent=last&&repeatCorrect>=2?'다음 단계 →':'다음 단어 →';
+    // 마지막 단어는 완료된 Set의 크기와 무관하게 두 번 인식되면 단계 전환을 허용합니다.
+    $('nextBtn').disabled=!words.length||repeatCorrect<2;
   }else{
     $('nextBtn').textContent=last?'학습 완료':'다음 단어 →';
     $('nextBtn').disabled=!words.length;
@@ -376,9 +378,14 @@ function speak(text,lang,rate=0.82){
       const synth=window.speechSynthesis;
       const voices=await waitForVoices();
       await primeSpeechEngine(voices);
-      // Let Chrome finish clearing the previous utterance before queuing the next one.
-      synth.cancel();
-      await new Promise(r=>setTimeout(r,180));
+      // Chrome Android는 cancel() 직후 다음 utterance를 넣으면 두 번째부터 음성이 깨질 수 있습니다.
+      // 이전 재생이 실제로 진행 중일 때만 취소하고, 새 음성 전 충분히 안정화합니다.
+      if(synth.speaking||synth.pending){
+        synth.cancel();
+        await new Promise(r=>setTimeout(r,550));
+      }else{
+        await new Promise(r=>setTimeout(r,280));
+      }
       synth.resume();
       const utter=new SpeechSynthesisUtterance(text);
       utter.lang=lang;utter.rate=rate;utter.pitch=1;utter.volume=1;
@@ -393,7 +400,7 @@ function speak(text,lang,rate=0.82){
         $('feedback').className='feedback bad';done(false);
       },15000);
       utter.onstart=()=>{$('feedback').textContent='단어를 듣고 따라 말해 보세요.';};
-      utter.onend=()=>done(true);
+      utter.onend=()=>setTimeout(()=>done(true),260);
       utter.onerror=()=>{ $('feedback').textContent='음성 재생에 실패했습니다. 다시 시도해 주세요.';$('feedback').className='feedback bad';done(false); };
       synth.speak(utter);
     }catch(e){
@@ -467,6 +474,7 @@ async function startListenRepeatWorkflow(){
   const token=++practiceToken;
   listenRunId++;
   repeatCorrect=0;
+  listenWorkflowFinished=false;
   recognitionBusy=false;
   $('nextBtn').disabled=true;
   $('playBtn').disabled=true;
@@ -525,7 +533,7 @@ function beginRepeatRecognition(token){
     showMicSettingsHelp('이 브라우저는 음성 인식을 지원하지 않습니다. 안드로이드 크롬 또는 웨일 최신 버전에서 HTTPS 주소로 접속해 주세요.');
     return;
   }
-  if(token!==practiceToken||repeatCorrect>=2||recognitionBusy)return;
+  if(token!==practiceToken||listenWorkflowFinished||repeatCorrect>=2||recognitionBusy)return;
   try{
     recognition=new SR();
     recognition.lang='en-US';
@@ -536,6 +544,7 @@ function beginRepeatRecognition(token){
     $('recordingIndicator').innerHTML='<span class="mic-icon" aria-hidden="true">🎙️</span><span>마이크 켜짐 · 지금 말해 주세요!</span>';
     $('feedback').textContent=`따라 말하기 ${repeatCorrect+1}/2 — 단어를 말해 주세요.`;
     recognition.onresult=e=>{
+      if(token!==practiceToken||listenWorkflowFinished||repeatCorrect>=2)return;
       const said=e.results[0][0].transcript.trim();
       const target=current().word.toLowerCase().replace(/[^a-z]/g,'');
       const normalized=said.toLowerCase().replace(/[^a-z]/g,'');
@@ -545,6 +554,8 @@ function beginRepeatRecognition(token){
         playEffect('success');
         repeatCorrect++;
         if(repeatCorrect>=2){
+          // 이 단어의 녹음은 여기서 완전히 마감합니다. onend의 자동 재시작도 차단합니다.
+          listenWorkflowFinished=true;
           completedWords.add(current().word.toLowerCase());
           updateProgressDisplay();
           updateNextButton();
@@ -581,14 +592,14 @@ function beginRepeatRecognition(token){
       recognitionBusy=false;
       if(repeatCorrect>=2)$('recordingIndicator').classList.add('hidden');
       if(token!==practiceToken)return;
-      if(repeatCorrect>=2){
+      if(repeatCorrect>=2||listenWorkflowFinished){
         $('feedback').textContent=index===words.length-1?'마지막 단어까지 완료했어요! 「다음 단계 →」를 눌러 스펠링 쓰기로 이동하세요.':'잘했어요! 두 번 모두 성공했습니다. 다음 단어 버튼을 눌러 주세요.';
         $('feedback').className='feedback good';
         updateNextButton();
         $('recordingIndicator').classList.add('hidden');
         $('playBtn').textContent='🔊 다시 듣기';
-      }else{
-        setTimeout(()=>beginRepeatRecognition(token),500);
+      }else if(!listenWorkflowFinished){
+        setTimeout(()=>{if(token===practiceToken&&!listenWorkflowFinished&&repeatCorrect<2)beginRepeatRecognition(token);},650);
       }
     };
     recognition.start();
@@ -723,22 +734,19 @@ $('nextBtn').onclick=()=>{
     if(recognition){try{recognition.abort();}catch(e){}}
     $('recordingIndicator').classList.add('hidden');
     if(index<words.length-1){
-      repeatCorrect=0;index++;render();
+      repeatCorrect=0;listenWorkflowFinished=false;index++;render();
       $('feedback').textContent='다음 단어를 재생하고 있습니다…';
       setTimeout(()=>startListenRepeatWorkflow(),350);
     }else{
-      // Final listening word: proceed when every word is recorded as complete.
+      // 마지막 단어는 두 번 인식된 시점에 완료 처리되므로 Set 크기 검사 없이 전환합니다.
       if(current())completedWords.add(current().word.toLowerCase());
       updateProgressDisplay();
-      if(completedWords.size>=words.length){
-        mode='spell';index=0;repeatCorrect=0;
-        document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode==='spell'));
-        render();
-        $('feedback').textContent='모든 단어의 듣기와 따라 말하기를 완료했어요! 이제 스펠링 쓰기를 시작하세요.';
-        $('feedback').className='feedback good';
-      }else{
-        updateNextButton();
-      }
+      listenWorkflowFinished=true;
+      mode='spell';index=0;repeatCorrect=0;
+      document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.mode==='spell'));
+      render();
+      $('feedback').textContent='모든 단어의 듣기와 따라 말하기를 완료했어요! 이제 스펠링 쓰기를 시작하세요.';
+      $('feedback').className='feedback good';
     }
   }else if(mode==='spell'&&index===words.length-1){
     $('feedback').textContent='모든 단어의 스펠링 쓰기를 완료했어요! 🎉';
